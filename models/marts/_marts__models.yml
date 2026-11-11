@@ -1,0 +1,210 @@
+version: 2
+
+models:
+  - name: fct_orders
+    description: >
+      Факт заказов: одна строка — один заказ. Тестовые заказы исключены.
+      К заказу пристыкованы итоги по платежам; подтверждённая покупка — статус paid
+      и хотя бы одна успешная оплата (возврат оплатой не считается).
+    columns:
+      - name: order_id
+        description: "Номер заказа."
+        data_tests: [unique, not_null]
+      - name: customer_id
+        description: "Клиент, оформивший заказ."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_customers')
+                field: customer_id
+      - name: order_date
+        description: "Дата заказа без времени."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_dates')
+                field: date_day
+      - name: ordered_at
+        description: "Время оформления заказа."
+      - name: order_status
+        description: "Статус заказа. Тестовые заказы в эту витрину не попадают."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['paid', 'pending', 'returned', 'cancelled']
+      - name: order_amount
+        description: "Сумма заказа в рублях после скидок."
+        data_tests: [not_null, non_negative]
+      - name: paid_amount
+        description: "Сумма успешных оплат без возвратов; 0, если оплат нет."
+        data_tests: [not_null, non_negative]
+      - name: refunded_amount
+        description: "Сумма возвратов положительным числом; 0, если возвратов нет."
+        data_tests: [not_null, non_negative]
+      - name: net_paid_amount
+        description: "Оплачено минус возвращено. У полностью возвращённого заказа равно 0."
+        data_tests: [not_null]
+      - name: successful_payments_count
+        description: "Число успешных оплат без возвратов."
+        data_tests: [not_null, non_negative]
+      - name: first_paid_at
+        description: "Время первой успешной оплаты; пусто, если оплат нет."
+      - name: is_confirmed
+        description: '{{ doc("confirmed_order") }}'
+        data_tests: [not_null]
+      - name: items_count
+        description: "Число разных товаров в заказе."
+        data_tests: [not_null, non_negative]
+  - name: fct_order_items
+    description: >
+      Факт позиций: одна строка — один товар в заказе. Позиции тестовых заказов исключены.
+      Инкрементальная модель: при повторном запуске дописываются только позиции
+      с ordered_at новее уже загруженного максимума. Изменение или удаление старой
+      позиции, а также смена is_confirmed у уже загруженного заказа, в инкремент не попадут.
+      Чтобы пересобрать историю, нужен dbt run --full-refresh -s fct_order_items.
+    columns:
+      - name: order_item_id
+        description: "Ключ позиции вида 101-1: номер заказа и номер товара."
+        data_tests: [unique, not_null]
+      - name: order_id
+        description: "Заказ позиции. По нему факт распределён в Greenplum, вместе с fct_orders."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('fct_orders')
+                field: order_id
+      - name: product_id
+        description: "Товар позиции."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_products')
+                field: product_id
+      - name: customer_id
+        description: "Клиент заказа, денормализован на позицию."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_customers')
+                field: customer_id
+      - name: order_date
+        description: "Дата заказа."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_dates')
+                field: date_day
+      - name: ordered_at
+        description: "Время заказа. По нему инкремент отсекает уже загруженные позиции."
+        data_tests: [not_null]
+      - name: quantity
+        description: "Количество товара в позиции."
+        data_tests: [not_null, non_negative]
+      - name: unit_price
+        description: "Цена единицы."
+        data_tests: [not_null, non_negative]
+      - name: discount_amount
+        description: "Скидка на позицию."
+        data_tests: [not_null, non_negative]
+      - name: line_amount
+        description: "Сумма позиции после скидки: количество × цена − скидка."
+        data_tests: [not_null, non_negative]
+      - name: is_confirmed
+        description: '{{ doc("confirmed_order") }}'
+        data_tests: [not_null]
+    
+  - name: dim_customers
+    description: >
+      Клиенты, включая тех, кто ещё ничего не купил.
+      Покупка здесь — подтверждённый заказ. При равном времени первой берётся меньший order_id.
+    columns:
+      - name: customer_id
+        description: "Номер клиента."
+        data_tests: [unique, not_null]
+      - name: registered_at
+        description: "Момент регистрации."
+        data_tests: [not_null]
+      - name: registration_date
+        description: "Дата регистрации без времени."
+        data_tests: [not_null]
+      - name: city
+        description: "Город клиента."
+        data_tests: [not_null]
+      - name: acquisition_channel
+        description: "Канал привлечения."
+        data_tests: [not_null]
+      - name: first_confirmed_order_id
+        description: "Номер первой подтверждённой покупки. Пусто, если покупок не было."
+      - name: first_confirmed_at
+        description: "Время первой подтверждённой покупки. Пусто, если покупок не было."
+      - name: confirmed_orders_count
+        description: "Число подтверждённых заказов. У непокупателя 0."
+        data_tests: [not_null, non_negative]
+      - name: confirmed_revenue
+        description: "Сумма подтверждённых заказов. У непокупателя 0."
+        data_tests: [not_null, non_negative]
+      - name: is_buyer
+        description: "Был хотя бы один подтверждённый заказ."
+        data_tests: [not_null]
+  - name: dim_products
+    description: >
+      Товары с брендом и иерархией категорий.
+      category_name — лист, parent_category_name — родитель, root_category_name — верхний уровень.
+    columns:
+      - name: product_id
+        description: "Номер товара."
+        data_tests: [unique, not_null]
+      - name: product_name
+        description: "Название товара."
+        data_tests: [not_null]
+      - name: brand
+        description: "Бренд."
+        data_tests: [not_null]
+      - name: category_name
+        description: "Категория товара, лист дерева."
+        data_tests: [not_null]
+      - name: parent_category_name
+        description: "Непосредственный родитель категории товара."
+      - name: root_category_name
+        description: "Верхний уровень: Electronics или Home."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['Electronics', 'Home']
+      - name: category_level
+        description: "Глубина категории товара в дереве."
+        data_tests: [not_null]
+  - name: dim_dates
+    description: >
+      Календарь на каждый день от самой ранней до самой поздней даты заказа в источнике,
+      включая даты тестовых заказов.
+    columns:
+      - name: date_day
+        description: "Календарный день. Ключ измерения."
+        data_tests: [unique, not_null]
+      - name: year
+        description: "Год."
+        data_tests: [not_null]
+      - name: quarter
+        description: "Квартал, 1–4."
+        data_tests: [not_null]
+      - name: month
+        description: "Номер месяца, 1–12."
+        data_tests: [not_null]
+      - name: day_of_week
+        description: "День недели по ISO: 1 — понедельник, 7 — воскресенье."
+        data_tests: [not_null]
+      - name: day_name
+        description: "Название дня недели."
+        data_tests: [not_null]
+      - name: is_weekend
+        description: "Суббота или воскресенье."
+        data_tests: [not_null]
